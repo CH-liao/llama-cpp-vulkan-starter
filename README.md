@@ -35,8 +35,8 @@ llama-cpp-vulkan-starter/
 ├── .gitignore          # Excludes large .gguf weights, .exe/.dll binaries, and virtualenvs
 ├── README.md           # Project overview, compatibility matrix, and setup guide
 ├── requirements.txt    # Python dependencies (openai, httpx)
-├── ai.cmd              # Ultra-short launcher (.\ai) with input allowlisting, port check, and auto-open Web UI
-├── start_server.ps1    # Full-featured PowerShell launcher with device listing, port check, and API-key support
+├── ai.cmd              # Ultra-short zero-arg launcher (.\ai) with port check and auto-open Web UI
+├── start_server.ps1    # Full-featured PowerShell launcher with strict validation and env-based API key support
 ├── test_local_llm.py   # UTF-8 safe, proxy-bypassing streaming Python client for the local OpenAI endpoint
 └── monitor_gpu.ps1     # Locale-independent Windows CIM monitor for GPU memory and Compute utilization
 ```
@@ -65,20 +65,20 @@ Open PowerShell or Command Prompt in this repository directory and run:
 *(In Command Prompt, just type `ai`, or double-click `ai.cmd` in File Explorer. Using `.cmd` works even on fresh Windows machines whose default PowerShell `ExecutionPolicy` is `Restricted`.)*
 
 * Automatically locates `llama-server.exe` in the current folder, `%LLAMA_DIR%`, or `C:\llama.cpp`.
-* Pre-checks port `8080` availability and validates model arguments against a strict character allowlist.
+* Pre-checks port `8080` availability and validates configuration against strict allowlists.
 * On the first run, `llama-server` downloads and caches `Qwen2.5-7B-Instruct-Q4_K_M.gguf` (~`4.68 GB`) from Hugging Face. Subsequent launches start almost immediately from cache.
 * Polls `http://127.0.0.1:8080/health` in the background (bypassing system proxies, waiting up to 30 minutes for slow first-time downloads) and **automatically opens http://127.0.0.1:8080 in your default browser** as soon as the model is ready.
 * Press **`Ctrl + C`** in the terminal window when done to stop the server and release memory.
-* Optional usage:
+* Optional environment overrides for `.\ai`:
   ```powershell
   # Verify setup without launching the model
-  .\ai --check
+  $env:LLAMA_CHECK_ONLY = "1"; .\ai; Remove-Item Env:LLAMA_CHECK_ONLY
 
-  # Launch with another Hugging Face GGUF model
-  .\ai bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M
+  # Launch with another Hugging Face GGUF model or port
+  $env:LLAMA_MODEL = "bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M"; .\ai
   ```
 
-#### Alternative: Using `start_server.ps1` (Custom Port / API Key)
+#### Alternative: Using `start_server.ps1` (Custom Model / Port / API Key)
 
 On a fresh Windows installation, PowerShell blocks `.ps1` scripts by default (`ExecutionPolicy = Restricted`). Run with `-ExecutionPolicy Bypass` (no permanent system change needed):
 
@@ -86,10 +86,10 @@ On a fresh Windows installation, PowerShell blocks `.ps1` scripts by default (`E
 powershell -ExecutionPolicy Bypass -File .\start_server.ps1 -OpenBrowser
 ```
 
-Or customize port, GPU layers, and authentication:
+Or customize model, port, GPU layers, and authentication:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\start_server.ps1 -Port 8081 -ApiKey "my-secret-token"
+powershell -ExecutionPolicy Bypass -File .\start_server.ps1 -Model "bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M" -Port 8081 -ApiKey "my-secret-token"
 ```
 
 ### 3. Call the Local API from Python
@@ -118,6 +118,7 @@ powershell -ExecutionPolicy Bypass -File .\monitor_gpu.ps1 -Samples 5 -IntervalS
 ## Security Notes
 
 * **Loopback-Only by Default**: Both `ai.cmd` and `start_server.ps1` bind strictly to `127.0.0.1` so the inference server is unreachable from other devices on your Wi-Fi or LAN.
+* **Batch & Script Injection Hardening**: `ai.cmd` intentionally avoids expanding raw `%1`/`%*` CLI arguments to eliminate Windows `cmd.exe` quote-escape injection; `start_server.ps1` enforces strict IP/model allowlists and passes URLs and `LLAMA_API_KEY` through environment variables rather than interpolated script strings or process command lines.
 * **LAN Exposure Protection**: If you intentionally bind `start_server.ps1` to `0.0.0.0` or a LAN IP, always pass `-ApiKey "<strong-random-token>"` (otherwise anyone on the same network can consume your GPU without authentication).
 * **Supply Chain Hygiene**: Only download prebuilt `llama.cpp` binaries from the official `ggml-org/llama.cpp` GitHub Releases page and trusted GGUF repositories on Hugging Face.
 

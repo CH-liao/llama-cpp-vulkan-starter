@@ -1,5 +1,6 @@
 """Example client that streams responses from a local llama-server via the OpenAI-compatible API."""
 
+import ipaddress
 import os
 import sys
 from urllib.parse import urlparse
@@ -24,9 +25,31 @@ DEFAULT_PROMPT = (
 
 
 def is_loopback_url(url: str) -> bool:
-    """Return True if the URL targets localhost or a loopback IP address."""
+    """Return True if the URL targets localhost or any IPv4/IPv6 loopback address."""
     host = (urlparse(url).hostname or "").lower()
-    return host in {"127.0.0.1", "localhost", "::1"}
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_base_url(url: str, api_key: str) -> None:
+    """Validate URL scheme/host and warn before sending a real API key over plaintext remote HTTP."""
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        print(
+            f"[Config Error] Invalid LOCAL_LLM_BASE_URL '{url}'. Expected http:// or https:// URL.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    if parsed.scheme == "http" and not is_loopback_url(url) and api_key != "local-no-key-needed":
+        print(
+            f"[Security Warning] Sending an API key over unencrypted HTTP to non-loopback host '{parsed.hostname}'.",
+            file=sys.stderr,
+        )
 
 
 def ask_local_model(
@@ -38,6 +61,8 @@ def ask_local_model(
     timeout_sec: float = 120.0,
 ) -> None:
     """Send a prompt to the local llama-server and stream tokens to stdout."""
+    validate_base_url(base_url, api_key)
+
     # Bypass system HTTP_PROXY/HTTPS_PROXY for loopback connections so campus/corporate proxies do not break localhost
     trust_env = not is_loopback_url(base_url)
 
