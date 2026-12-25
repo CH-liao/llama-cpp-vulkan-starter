@@ -2,15 +2,19 @@
 .SYNOPSIS
     Monitors real-time memory usage and Windows GPU Compute utilization for llama-server.
 .DESCRIPTION
-    Reads Windows Performance Counters to inspect llama-server system RAM,
-    shared/dedicated GPU memory allocation, and per-engine GPU utilization percentages.
+    Uses locale-independent Windows CIM performance classes
+    (Win32_PerfFormattedData_GPUPerformanceCounters_*) so it works reliably across
+    English, Chinese, Japanese, and other localized Windows 10/11 installations.
 .EXAMPLE
-    .\monitor_gpu.ps1
-    .\monitor_gpu.ps1 -Samples 10 -IntervalSec 1
+    powershell -ExecutionPolicy Bypass -File .\monitor_gpu.ps1
+    powershell -ExecutionPolicy Bypass -File .\monitor_gpu.ps1 -Samples 10 -IntervalSec 1
 #>
 
 param(
+    [ValidateRange(1, 3600)]
     [int]$Samples = 5,
+
+    [ValidateRange(1, 60)]
     [int]$IntervalSec = 1
 )
 
@@ -18,7 +22,7 @@ param(
 $proc = Get-Process -Name "llama-server" -ErrorAction SilentlyContinue
 if (-not $proc) {
     Write-Host "[Info] No running llama-server process detected." -ForegroundColor Yellow
-    Write-Host "Start the server with .\start_server.ps1 first, then run this monitor again." -ForegroundColor Yellow
+    Write-Host "Start the server with .\ai or start_server.ps1 first, then run this monitor again." -ForegroundColor Yellow
     exit 0
 }
 
@@ -27,56 +31,70 @@ $proc | Select-Object Id, ProcessName,
     @{ N = "RAM_GB"; E = { [math]::Round($_.WorkingSet64 / 1GB, 2) } },
     @{ N = "CPU_Sec"; E = { [math]::Round($_.CPU, 2) } } | Format-Table -AutoSize
 
-# Build PID prefix list to tag all matching llama-server instances
+# Build PID prefix list to match all active llama-server instances
 $pidPrefixes = @($proc | ForEach-Object { "pid_$($_.Id)_" })
 
-# 2. Query GPU shared and dedicated memory consumed by llama-server
-Write-Host "=== llama-server GPU Memory Usage ===" -ForegroundColor Cyan
-$memCounters = (Get-Counter '\GPU Process Memory(*)\Shared Usage', '\GPU Process Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples
-foreach ($sample in $memCounters) {
-    $matched = $false
+function Test-LlamaInstanceName {
+    param([string]$InstanceName)
     foreach ($prefix in $pidPrefixes) {
-        if ($sample.InstanceName -like "$prefix*") {
-            $matched = $true
-            break
+        if ($InstanceName -like "$prefix*") {
+            return $true
         }
     }
-    if ($matched -and $sample.CookedValue -gt 0) {
-        $metricName = ($sample.Path -split '\\')[-1]
-        $mb = [math]::Round($sample.CookedValue / 1MB, 1)
-        Write-Host ("{0} | {1}: {2} MB" -f $sample.InstanceName, $metricName, $mb)
+    return $false
+}
+
+# 2. Query locale-independent GPU memory usage via CIM
+Write-Host "=== llama-server GPU Memory Usage ===" -ForegroundColor Cyan
+$gpuMem = Get-CimInstance -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -ErrorAction SilentlyContinue
+if (-not $gpuMem) {
+    Write-Host "[Notice] Windows GPU Process Memory counters are unavailable on this system." -ForegroundColor DarkGray
+} else {
+    $matchedAny = $false
+    foreach ($entry in $gpuMem) {
+        if (Test-LlamaInstanceName -InstanceName $entry.Name) {
+            $sharedMB = [math]::Round($entry.SharedUsage / 1MB, 1)
+            $dedicatedMB = [math]::Round($entry.DedicatedUsage / 1MB, 1)
+            if ($sharedMB -gt 0 -or $dedicatedMB -gt 0) {
+                $matchedAny = $true
+                Write-Host ("{0} | Shared: {1} MB | Dedicated: {2} MB" -f $entry.Name, $sharedMB, $dedicatedMB)
+            }
+        }
+    }
+    if (-not $matchedAny) {
+        Write-Host "  (No GPU memory allocation reported for llama-server yet)" -ForegroundColor DarkGray
     }
 }
 
-# 3. Sample live GPU engine utilization (Vulkan LLM workloads primarily use engtype_compute)
+# 3. Sample locale-independent live GPU engine utilization via CIM
 Write-Host ""
 Write-Host "=== Live GPU Engine Utilization ($Samples samples, ${IntervalSec}s interval) ===" -ForegroundColor Green
-$gpuSamples = Get-Counter '\GPU Engine(*)\Utilization Percentage' -SampleInterval $IntervalSec -MaxSamples $Samples -ErrorAction SilentlyContinue
 
-$tick = 0
-foreach ($snap in $gpuSamples) {
-    $tick++
-    Write-Host ("--- Sample {0} ({1}) ---" -f $tick, $snap.Timestamp.ToString("HH:mm:ss")) -ForegroundColor Yellow
-    $active = $snap.CounterSamples |
-        Where-Object { $_.CookedValue -gt 0.5 } |
-        Sort-Object CookedValue -Descending |
+for ($tick = 1; $tick -le $Samples; $tick++) {
+    $timestamp = (Get-Date).ToString("HH:mm:ss")
+    Write-Host ("--- Sample {0}/{1} ({2}) ---" -f $tick, $Samples, $timestamp) -ForegroundColor Yellow
+
+    $engines = Get-CimInstance -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction SilentlyContinue
+    if (-not $engines) {
+        Write-Host "  [Notice] Windows GPU Engine counters are unavailable on this system." -ForegroundColor DarkGray
+        break
+    }
+
+    $active = $engines |
+        Where-Object { $_.UtilizationPercentage -gt 0 } |
+        Sort-Object UtilizationPercentage -Descending |
         Select-Object -First 8
 
     if (-not $active) {
-        Write-Host "  (No active high-utilization GPU engines detected)" -ForegroundColor DarkGray
-        continue
+        Write-Host "  (No active GPU engine load above 0%)" -ForegroundColor DarkGray
+    } else {
+        foreach ($item in $active) {
+            $tag = if (Test-LlamaInstanceName -InstanceName $item.Name) { "[llama-server] " } else { "               " }
+            Write-Host ("{0}{1}: {2}%" -f $tag, $item.Name, $item.UtilizationPercentage)
+        }
     }
 
-    foreach ($item in $active) {
-        $isLlama = $false
-        foreach ($prefix in $pidPrefixes) {
-            if ($item.InstanceName -like "$prefix*") {
-                $isLlama = $true
-                break
-            }
-        }
-        $tag = if ($isLlama) { "[llama-server] " } else { "               " }
-        $pct = [math]::Round($item.CookedValue, 1)
-        Write-Host ("{0}{1}: {2}%" -f $tag, $item.InstanceName, $pct)
+    if ($tick -lt $Samples) {
+        Start-Sleep -Seconds $IntervalSec
     }
 }

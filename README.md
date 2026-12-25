@@ -1,11 +1,20 @@
 # llama.cpp Vulkan Starter (Windows + Intel Arc GPU Local LLM Setup)
 
-A clean, beginner-friendly starter kit for running local Large Language Models (LLMs) on **Windows laptops without a discrete NVIDIA GPU** (such as Intel Arc integrated graphics or AMD GPUs).  
+A clean, hardened starter kit for running local Large Language Models (LLMs) on **Windows 10 / 11 (64-bit `x64`) laptops without a discrete NVIDIA GPU** (such as Intel Arc / Iris Xe integrated graphics or AMD Radeon GPUs).  
 Powered by the **Vulkan GPU backend** of [`llama.cpp`](https://github.com/ggml-org/llama.cpp), this setup runs quantized 4-bit models (e.g., `Qwen2.5-7B-Instruct`) completely offline—no Linux, WSL2, or CUDA required—providing both a built-in Web Chat UI and an OpenAI-compatible local API.
 
 ---
 
-## Verified Hardware & Benchmark Environment
+## System Requirements & OS Compatibility
+
+| Environment | Support Status | Notes |
+| :--- | :---: | :--- |
+| **Windows 10 / 11 (64-bit `x64`, any language)** | Supported | Works on English, Chinese, Japanese, and other localized Windows editions; requires GPU drivers with **Vulkan 1.2+** and recommended **16 GB+ RAM** for 7B Q4 models. |
+| **Windows 10 / 11 (`x64`, CPU-only / no Vulkan GPU)** | Partial | Download `win-cpu-x64.zip` instead of `win-vulkan-x64.zip` and run `start_server.ps1 -GpuLayers 0`. |
+| **Windows 11 on ARM (`ARM64`)** | Not Supported (as-is) | Requires an ARM64 build of `llama.cpp` rather than `win-vulkan-x64.zip`. |
+| **Windows 7 / 8 / 8.1 or 32-bit (`x86`)** | Not Supported | Legacy OS and 32-bit architectures are unsupported by modern `llama.cpp`, Vulkan drivers, and Python 3.9+. |
+
+### Verified Benchmark Environment
 
 | Component | Tested Specification / Result |
 | :--- | :--- |
@@ -24,12 +33,12 @@ Powered by the **Vulkan GPU backend** of [`llama.cpp`](https://github.com/ggml-o
 ```text
 llama-cpp-vulkan-starter/
 ├── .gitignore          # Excludes large .gguf weights, .exe/.dll binaries, and virtualenvs
-├── README.md           # Project overview, setup guide, and hardware telemetry notes
-├── requirements.txt    # Python dependencies (openai SDK)
-├── ai.cmd              # Ultra-short launcher (.\ai) that starts the server and auto-opens the Web UI
-├── start_server.ps1    # PowerShell launcher with device listing and custom flag support
-├── test_local_llm.py   # Streaming Python client using the OpenAI-compatible local endpoint
-└── monitor_gpu.ps1     # Real-time Windows Performance Counter monitor for GPU Compute load
+├── README.md           # Project overview, compatibility matrix, and setup guide
+├── requirements.txt    # Python dependencies (openai, httpx)
+├── ai.cmd              # Ultra-short launcher (.\ai) with input allowlisting, port check, and auto-open Web UI
+├── start_server.ps1    # Full-featured PowerShell launcher with device listing, port check, and API-key support
+├── test_local_llm.py   # UTF-8 safe, proxy-bypassing streaming Python client for the local OpenAI endpoint
+└── monitor_gpu.ps1     # Locale-independent Windows CIM monitor for GPU memory and Compute utilization
 ```
 
 > **Why are `.gguf` model weights and `llama-server.exe` excluded from this repository?**  
@@ -37,11 +46,11 @@ llama-cpp-vulkan-starter/
 
 ---
 
-## Quick Start (Windows)
+## Quick Start (Windows 10 / 11 `x64`)
 
 ### 1. Download `llama.cpp` (Windows Vulkan Prebuilt)
 
-1. Go to the official [ggml-org/llama.cpp Releases](https://github.com/ggml-org/llama.cpp/releases) page.
+1. Go to the official [ggml-org/llama.cpp Releases](https://github.com/ggml-org/llama.cpp/releases) page (always verify the publisher is `ggml-org`).
 2. Download the latest archive matching **`llama-bXXXX-bin-win-vulkan-x64.zip`**.
 3. Extract the contents directly into `C:\llama.cpp` (confirm `llama-cli.exe` and `llama-server.exe` sit directly inside `C:\llama.cpp`).
 
@@ -53,37 +62,64 @@ Open PowerShell or Command Prompt in this repository directory and run:
 .\ai
 ```
 
-*(In Command Prompt, just type `ai`, or double-click `ai.cmd` in File Explorer.)*
+*(In Command Prompt, just type `ai`, or double-click `ai.cmd` in File Explorer. Using `.cmd` works even on fresh Windows machines whose default PowerShell `ExecutionPolicy` is `Restricted`.)*
 
 * Automatically locates `llama-server.exe` in the current folder, `%LLAMA_DIR%`, or `C:\llama.cpp`.
+* Pre-checks port `8080` availability and validates model arguments against a strict character allowlist.
 * On the first run, `llama-server` downloads and caches `Qwen2.5-7B-Instruct-Q4_K_M.gguf` (~`4.68 GB`) from Hugging Face. Subsequent launches start almost immediately from cache.
-* Polls `http://127.0.0.1:8080/health` in the background and **automatically opens http://127.0.0.1:8080 in your default browser** as soon as the model finishes loading.
+* Polls `http://127.0.0.1:8080/health` in the background (bypassing system proxies, waiting up to 30 minutes for slow first-time downloads) and **automatically opens http://127.0.0.1:8080 in your default browser** as soon as the model is ready.
 * Press **`Ctrl + C`** in the terminal window when done to stop the server and release memory.
-* To temporarily try another Hugging Face GGUF model, pass it as an argument:
+* Optional usage:
   ```powershell
+  # Verify setup without launching the model
+  .\ai --check
+
+  # Launch with another Hugging Face GGUF model
   .\ai bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M
   ```
 
-*(Alternative: You can also use `.\start_server.ps1 -Port 8080` if you prefer PowerShell with explicit parameters and Vulkan device enumeration.)*
+#### Alternative: Using `start_server.ps1` (Custom Port / API Key)
+
+On a fresh Windows installation, PowerShell blocks `.ps1` scripts by default (`ExecutionPolicy = Restricted`). Run with `-ExecutionPolicy Bypass` (no permanent system change needed):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\start_server.ps1 -OpenBrowser
+```
+
+Or customize port, GPU layers, and authentication:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\start_server.ps1 -Port 8081 -ApiKey "my-secret-token"
+```
 
 ### 3. Call the Local API from Python
 
-Open a second terminal window, install the OpenAI Python SDK, and run the streaming client:
+Open a second terminal window, install dependencies (Python 3.9+ required), and run the streaming client:
 
 ```powershell
 pip install -r requirements.txt
 python .\test_local_llm.py "Explain time complexity in one sentence."
 ```
 
+*(Optional environment overrides: `LOCAL_LLM_BASE_URL`, `LOCAL_LLM_MODEL`, `LOCAL_LLM_API_KEY`.)*
+
 ### 4. Monitor Real-Time GPU Compute Utilization
 
-While the model is actively generating tokens, run the monitor script in another PowerShell window to inspect shared GPU memory and `engtype_compute` utilization:
+While the model is actively generating tokens, run the locale-independent monitor script in another terminal:
 
 ```powershell
-.\monitor_gpu.ps1 -Samples 5 -IntervalSec 1
+powershell -ExecutionPolicy Bypass -File .\monitor_gpu.ps1 -Samples 5 -IntervalSec 1
 ```
 
 *(Tip: In Windows `Task Manager` -> `Performance` -> `GPU 0`, switch one of the engine graphs to `Compute` to watch the 60-second utilization curve live.)*
+
+---
+
+## Security Notes
+
+* **Loopback-Only by Default**: Both `ai.cmd` and `start_server.ps1` bind strictly to `127.0.0.1` so the inference server is unreachable from other devices on your Wi-Fi or LAN.
+* **LAN Exposure Protection**: If you intentionally bind `start_server.ps1` to `0.0.0.0` or a LAN IP, always pass `-ApiKey "<strong-random-token>"` (otherwise anyone on the same network can consume your GPU without authentication).
+* **Supply Chain Hygiene**: Only download prebuilt `llama.cpp` binaries from the official `ggml-org/llama.cpp` GitHub Releases page and trusted GGUF repositories on Hugging Face.
 
 ---
 
