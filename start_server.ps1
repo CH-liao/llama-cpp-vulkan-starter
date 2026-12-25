@@ -41,7 +41,7 @@ function Test-SafeLocalDirectoryPath {
     if ([string]::IsNullOrWhiteSpace($PathValue)) { return $false }
     if ($PathValue -match '^(?:\\\\|//)') { return $false }
     if ($PathValue -match '\.\.') { return $false }
-    if ($PathValue -match '[\x22\x26\x7c\x3c\x3e\x25\x5e\x3b\x00-\x1f]') { return $false }
+    if ($PathValue -match '[\x21\x22\x26\x7c\x3c\x3e\x25\x5e\x3b\x00-\x1f]') { return $false }
     if ($PathValue -notmatch '^[A-Za-z]:\\') { return $false }
     return $true
 }
@@ -195,8 +195,11 @@ if ($OpenBrowser) {
     $psExe = Join-Path $system32Dir "WindowsPowerShell\v1.0\powershell.exe"
     $prevPollUrl = $env:LLAMA_POLL_URL
     $prevParentPid = $env:LLAMA_PARENT_PID
+    $prevInheritedKey = $env:LLAMA_API_KEY
     $env:LLAMA_POLL_URL = $webUrl
     $env:LLAMA_PARENT_PID = $PID.ToString()
+    # Scrub inherited LLAMA_API_KEY before spawning background poller (least-privilege secret isolation, CWE-526)
+    Remove-Item Env:LLAMA_API_KEY -ErrorAction SilentlyContinue
     $pollScript = @'
 $u = $env:LLAMA_POLL_URL
 $parentPid = [int]$env:LLAMA_PARENT_PID
@@ -227,6 +230,7 @@ for ($i = 0; $i -lt 1800; $i++) {
     } finally {
         if ($null -eq $prevPollUrl) { Remove-Item Env:LLAMA_POLL_URL -ErrorAction SilentlyContinue } else { $env:LLAMA_POLL_URL = $prevPollUrl }
         if ($null -eq $prevParentPid) { Remove-Item Env:LLAMA_PARENT_PID -ErrorAction SilentlyContinue } else { $env:LLAMA_PARENT_PID = $prevParentPid }
+        if ($null -eq $prevInheritedKey) { Remove-Item Env:LLAMA_API_KEY -ErrorAction SilentlyContinue } else { $env:LLAMA_API_KEY = $prevInheritedKey }
     }
 }
 
