@@ -1,0 +1,34 @@
+# 大型語言模型權重與快取（GitHub 單檔上限 100 MiB，切勿上傳）
+*.gguf
+*.bin
+*.safetensors
+*.pt
+*.pth
+*.onnx
+
+# llama.cpp 預編譯執行檔、動態函式庫與壓縮包
+*.exe
+*.dll
+*.zip
+*.7z
+llama-cpp/
+llama.cpp/
+
+# Python 虛擬環境與編譯快取
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# 環境變數與機密設定
+.env
+.env.*
+
+# 系統與編輯器暫存檔
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
