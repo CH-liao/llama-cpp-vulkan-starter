@@ -29,7 +29,7 @@ if (-not $proc) {
 Write-Host "=== llama-server Process Status ===" -ForegroundColor Cyan
 $proc | Select-Object Id, ProcessName,
     @{ N = "RAM_GB"; E = { [math]::Round($_.WorkingSet64 / 1GB, 2) } },
-    @{ N = "CPU_Sec"; E = { [math]::Round($_.CPU, 2) } } | Format-Table -AutoSize
+    @{ N = "CPU_Sec"; E = { if ($null -ne $_.CPU) { [math]::Round($_.CPU, 2) } else { "N/A" } } } | Format-Table -AutoSize
 
 # Build PID prefix list to match all active llama-server instances
 $pidPrefixes = @($proc | ForEach-Object { "pid_$($_.Id)_" })

@@ -2,6 +2,7 @@
 
 import ipaddress
 import os
+import re
 import sys
 from urllib.parse import urlparse
 
@@ -15,13 +16,28 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 # Configurable via environment variables; defaults match ai.cmd and start_server.ps1
-DEFAULT_BASE_URL = os.environ.get("LOCAL_LLM_BASE_URL", "http://127.0.0.1:8080/v1")
-DEFAULT_MODEL = os.environ.get("LOCAL_LLM_MODEL", "Qwen2.5-7B-Instruct")
-DEFAULT_API_KEY = os.environ.get("LOCAL_LLM_API_KEY", "local-no-key-needed")
+DEFAULT_BASE_URL = os.environ.get("LOCAL_LLM_BASE_URL") or "http://127.0.0.1:8080/v1"
+DEFAULT_MODEL = os.environ.get("LOCAL_LLM_MODEL") or "Qwen2.5-7B-Instruct"
+DEFAULT_API_KEY = os.environ.get("LOCAL_LLM_API_KEY") or "local-no-key-needed"
 DEFAULT_PROMPT = (
     "Explain what a pointer is in C using an everyday analogy, "
     "and include a short code example."
 )
+
+# Strip ANSI/VT100 escape sequences (CSI, OSC clipboard/title sequences, 2-byte ESC) and raw control bytes
+# Prevents terminal escape sequence injection (CWE-150) from untrusted or prompt-injected model outputs
+_ANSI_ESCAPE_RE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"  # OSC sequences (e.g., OSC 52 clipboard write)
+    r"|\x1b\[[0-9;?]*[ -/]*[@-~]"         # CSI sequences (cursor/screen manipulation)
+    r"|\x1b[@-Z\\-_]"                     # 2-byte ESC sequences
+)
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def sanitize_terminal_text(text: str) -> str:
+    """Remove ANSI escape sequences and non-whitespace control characters before printing to terminal."""
+    cleaned = _ANSI_ESCAPE_RE.sub("", text)
+    return _CTRL_CHARS_RE.sub("", cleaned)
 
 
 def is_loopback_url(url: str) -> bool:
@@ -36,11 +52,19 @@ def is_loopback_url(url: str) -> bool:
 
 
 def validate_base_url(url: str, api_key: str) -> None:
-    """Validate URL scheme/host and block plaintext API key transmission to non-loopback hosts by default."""
+    """Validate URL scheme/host, reject embedded credentials, and enforce fail-closed HTTP key protection."""
     parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
         print(
             "[Config Error] Invalid LOCAL_LLM_BASE_URL. Expected an http:// or https:// URL.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    if parsed.username is not None or parsed.password is not None:
+        print(
+            "[Security Error] Embedded credentials in LOCAL_LLM_BASE_URL are not allowed.\n"
+            "Pass authentication via LOCAL_LLM_API_KEY instead.",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -67,7 +91,7 @@ def ask_local_model(
     temperature: float = 0.7,
     timeout_sec: float = 120.0,
 ) -> None:
-    """Send a prompt to the local llama-server and stream tokens to stdout."""
+    """Send a prompt to the local llama-server and stream sanitized tokens to stdout."""
     validate_base_url(base_url, api_key)
 
     # Bypass system HTTP_PROXY/HTTPS_PROXY for loopback connections so campus/corporate proxies do not break localhost
@@ -100,7 +124,7 @@ def ask_local_model(
                     continue
                 delta = chunk.choices[0].delta.content
                 if delta:
-                    print(delta, end="", flush=True)
+                    print(sanitize_terminal_text(delta), end="", flush=True)
             print()
         except KeyboardInterrupt:
             print("\n[Interrupted] Generation cancelled by user.", file=sys.stderr)
@@ -121,8 +145,9 @@ def ask_local_model(
             )
             sys.exit(1)
         except APIStatusError as exc:
+            safe_msg = sanitize_terminal_text(str(exc.message))
             print(
-                f"[Server Error] HTTP {exc.status_code}: {exc.message}\n"
+                f"[Server Error] HTTP {exc.status_code}: {safe_msg}\n"
                 "If status is 503, the model is still loading; if 401, set LOCAL_LLM_API_KEY.",
                 file=sys.stderr,
             )
@@ -131,5 +156,5 @@ def ask_local_model(
 
 if __name__ == "__main__":
     user_prompt = " ".join(sys.argv[1:]).strip() if len(sys.argv) > 1 else DEFAULT_PROMPT
-    print(f"Prompt: {user_prompt}\n" + "-" * 50)
+    print(f"Prompt: {sanitize_terminal_text(user_prompt)}\n" + "-" * 50)
     ask_local_model(user_prompt)

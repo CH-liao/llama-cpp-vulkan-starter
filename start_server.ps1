@@ -2,10 +2,10 @@
 .SYNOPSIS
     Launches a local llama.cpp Vulkan inference server (OpenAI-compatible API + built-in Web UI).
 .DESCRIPTION
-    Auto-detects llama-server.exe, validates host/model/port inputs strictly (blocking path traversal,
-    leading-dash argument injection, and CWD binary hijacking), checks port availability, passes API keys
-    via LLAMA_API_KEY instead of process command lines, warns on unauthenticated non-loopback bindings,
-    and optionally opens the Web UI automatically once the model is ready.
+    Hardened launcher that enforces canonical IP/model validation, blocks UNC/SMB network paths
+    before filesystem access (preventing NTLM hash leaks), resolves System32 via Win32 SpecialFolder
+    APIs (resisting SystemRoot pollution), passes API keys via LLAMA_API_KEY instead of process
+    command lines, warns on unauthenticated LAN bindings, and supports PID-bound browser auto-open.
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\start_server.ps1
     powershell -ExecutionPolicy Bypass -File .\start_server.ps1 -OpenBrowser
@@ -34,39 +34,85 @@ param(
     [switch]$CheckOnly
 )
 
+function Test-SafeLocalDirectoryPath {
+    param([string]$PathValue)
+    # Reject UNC/SMB paths (\\server\share), forward-slash network paths, relative paths, and ".." traversal
+    # Checked strictly BEFORE any Test-Path call so Windows never sends outbound SMB / NTLMv2 traffic
+    if ([string]::IsNullOrWhiteSpace($PathValue)) { return $false }
+    if ($PathValue -match '^(?:\\\\|//)') { return $false }
+    if ($PathValue -match '\.\.') { return $false }
+    if ($PathValue -notmatch '^[A-Za-z]:\\') { return $false }
+    return $true
+}
+
 # 1. Strictly validate Model: alphanumeric segment starts, no ".." traversal, bounded length
 if ($Model.Length -gt 200 -or $Model -match '\.\.' -or $Model -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*(:[A-Za-z0-9][A-Za-z0-9._-]*)?$') {
     Write-Host "[Error] Invalid -Model value. Expected owner/repo or owner/repo:quant (no '..' or leading punctuation)." -ForegroundColor Red
     exit 1
 }
 
-# 2. Strictly validate HostAddr: allow only 'localhost' or a valid IPv4/IPv6 address
+# 2. Strictly validate HostAddr: accept only 'localhost', canonical dotted-quad IPv4, or scopeless IPv6
+# Rejects decimal-integer IPs ('0', '2130706433'), shorthand IPv4 ('127.1'), and IPv6 scope IDs ('fe80::1%1')
 $parsedIp = $null
 $isLocalhostName = ($HostAddr.ToLowerInvariant() -eq "localhost")
-$isValidIp = [System.Net.IPAddress]::TryParse($HostAddr, [ref]$parsedIp)
-if (-not $isLocalhostName -and -not $isValidIp) {
-    Write-Host "[Error] Invalid -HostAddr value. Must be 'localhost' or a valid IPv4/IPv6 address." -ForegroundColor Red
-    exit 1
+$isValidCanonicalIp = $false
+
+if (-not $isLocalhostName) {
+    if ($HostAddr -match '%' -or -not [System.Net.IPAddress]::TryParse($HostAddr, [ref]$parsedIp)) {
+        Write-Host "[Error] Invalid -HostAddr value. Must be 'localhost', canonical IPv4 (e.g. 127.0.0.1), or scopeless IPv6 (e.g. ::1)." -ForegroundColor Red
+        exit 1
+    }
+    if ($parsedIp.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+        if ($HostAddr -notmatch '^\d{1,3}(\.\d{1,3}){3}$' -or $parsedIp.ToString() -ne $HostAddr) {
+            Write-Host "[Error] Non-canonical IPv4 -HostAddr rejected. Use standard dotted-quad notation (e.g. 127.0.0.1)." -ForegroundColor Red
+            exit 1
+        }
+        $isValidCanonicalIp = $true
+    } elseif ($parsedIp.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
+        if ($parsedIp.ScopeId -ne 0) {
+            Write-Host "[Error] IPv6 scope IDs are not permitted in -HostAddr." -ForegroundColor Red
+            exit 1
+        }
+        $isValidCanonicalIp = $true
+    } else {
+        Write-Host "[Error] Unsupported address family in -HostAddr." -ForegroundColor Red
+        exit 1
+    }
 }
 
-# 3. Resolve llama-server.exe path (verify Leaf file, never a directory)
-# If -LlamaDir is explicitly provided, do NOT silently fall back to another directory
+# 3. Resolve llama-server.exe path (local drive only, Leaf file only, CWD binary-planting resistant priority)
 $resolvedDir = $null
 if (-not [string]::IsNullOrWhiteSpace($LlamaDir)) {
+    if (-not (Test-SafeLocalDirectoryPath -PathValue $LlamaDir)) {
+        Write-Host "[Error] Invalid -LlamaDir. Must be a local drive path (e.g. C:\llama.cpp); UNC/network and relative paths are blocked." -ForegroundColor Red
+        exit 1
+    }
     if (Test-Path -LiteralPath (Join-Path $LlamaDir "llama-server.exe") -PathType Leaf) {
         $resolvedDir = $LlamaDir
     } else {
         Write-Host "[Error] Could not find llama-server.exe file in the specified -LlamaDir." -ForegroundColor Red
         exit 1
     }
+} elseif (-not [string]::IsNullOrWhiteSpace($env:LLAMA_DIR)) {
+    if (-not (Test-SafeLocalDirectoryPath -PathValue $env:LLAMA_DIR)) {
+        Write-Host "[Error] Invalid LLAMA_DIR environment variable. Must be a local drive path; UNC/network and relative paths are blocked." -ForegroundColor Red
+        exit 1
+    }
+    if (Test-Path -LiteralPath (Join-Path $env:LLAMA_DIR "llama-server.exe") -PathType Leaf) {
+        $resolvedDir = $env:LLAMA_DIR
+    } else {
+        Write-Host "[Error] Could not find llama-server.exe file in LLAMA_DIR." -ForegroundColor Red
+        exit 1
+    }
 } else {
-    $candidates = @()
-    if ($PSScriptRoot) { $candidates += $PSScriptRoot }
-    if ($env:LLAMA_DIR) { $candidates += $env:LLAMA_DIR }
-    $candidates += "C:\llama.cpp"
+    # Prefer trusted standard install location C:\llama.cpp before falling back to script directory
+    $candidates = @("C:\llama.cpp")
+    if ($PSScriptRoot -and (Test-SafeLocalDirectoryPath -PathValue $PSScriptRoot)) {
+        $candidates += $PSScriptRoot
+    }
 
     foreach ($dir in $candidates) {
-        if ($dir -and (Test-Path -LiteralPath (Join-Path $dir "llama-server.exe") -PathType Leaf)) {
+        if (Test-Path -LiteralPath (Join-Path $dir "llama-server.exe") -PathType Leaf) {
             $resolvedDir = $dir
             break
         }
@@ -87,7 +133,7 @@ $cliExe = Join-Path $resolvedDir "llama-cli.exe"
 # 4. Security check: consider both -ApiKey and inherited $env:LLAMA_API_KEY consistently
 $effectiveApiKey = if (-not [string]::IsNullOrWhiteSpace($ApiKey)) { $ApiKey } else { $env:LLAMA_API_KEY }
 $hasApiKey = -not [string]::IsNullOrWhiteSpace($effectiveApiKey)
-$isLoopback = $isLocalhostName -or ($isValidIp -and [System.Net.IPAddress]::IsLoopback($parsedIp))
+$isLoopback = $isLocalhostName -or ($isValidCanonicalIp -and [System.Net.IPAddress]::IsLoopback($parsedIp))
 if ((-not $isLoopback) -and (-not $hasApiKey)) {
     Write-Host "==================================================================" -ForegroundColor Red
     Write-Host "[SECURITY WARNING] Binding to '$HostAddr' without an API key!" -ForegroundColor Red
@@ -106,16 +152,10 @@ if ($portInUse) {
     exit 1
 }
 
-# 6. List detected inference devices to confirm Vulkan GPU support
-if (Test-Path -LiteralPath $cliExe -PathType Leaf) {
-    Write-Host "=== Detected Inference Devices ===" -ForegroundColor Cyan
-    & $cliExe --list-devices
-    Write-Host ""
-}
-
-# Format URL properly for both IPv4 and IPv6 (wrap IPv6 addresses in brackets per RFC 3986)
-$browserHost = $HostAddr
-if ($isValidIp -and ($parsedIp.Equals([System.Net.IPAddress]::Any) -or $parsedIp.Equals([System.Net.IPAddress]::IPv6Any))) {
+# Format URL canonically for both IPv4 and IPv6 (wrap IPv6 addresses in brackets per RFC 3986)
+$normalizedHost = if ($isValidCanonicalIp) { $parsedIp.ToString() } else { "localhost" }
+$browserHost = $normalizedHost
+if ($isValidCanonicalIp -and ($parsedIp.Equals([System.Net.IPAddress]::Any) -or $parsedIp.Equals([System.Net.IPAddress]::IPv6Any))) {
     $browserHost = "127.0.0.1"
 } elseif ($browserHost -match ":") {
     $browserHost = "[$browserHost]"
@@ -134,22 +174,35 @@ if ($hasApiKey) {
 Write-Host "Press Ctrl + C to stop the server cleanly and release memory." -ForegroundColor DarkGray
 Write-Host ""
 
+# Pure static pre-flight exit: execute ZERO external binaries in -CheckOnly mode
 if ($CheckOnly) {
     Write-Host "[OK] Pre-flight check passed. Ready to start." -ForegroundColor Green
     exit 0
 }
 
-# 7. Optionally launch a background poller via absolute System32 PowerShell (no CWD hijack, no script interpolation, no redirects)
+# 6. List detected inference devices to confirm Vulkan GPU support
+if (Test-Path -LiteralPath $cliExe -PathType Leaf) {
+    Write-Host "=== Detected Inference Devices ===" -ForegroundColor Cyan
+    & $cliExe --list-devices
+    Write-Host ""
+}
+
+# 7. Optionally launch a PID-bound background poller via Win32 SpecialFolder System32 PowerShell
+# Immune to $env:SystemRoot pollution, CWD binary hijacking, script interpolation, redirects, and zombie loops
 if ($OpenBrowser) {
-    $psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $system32Dir = [Environment]::GetFolderPath([Environment+SpecialFolder]::System)
+    $psExe = Join-Path $system32Dir "WindowsPowerShell\v1.0\powershell.exe"
     $prevPollUrl = $env:LLAMA_POLL_URL
+    $prevParentPid = $env:LLAMA_PARENT_PID
     $env:LLAMA_POLL_URL = $webUrl
+    $env:LLAMA_PARENT_PID = $PID.ToString()
     $pollScript = @'
 $u = $env:LLAMA_POLL_URL
+$parentPid = [int]$env:LLAMA_PARENT_PID
 $h = $u + '/health'
 for ($i = 0; $i -lt 1800; $i++) {
     Start-Sleep -Seconds 1
-    if ($i -ge 5 -and -not (Get-Process -Name 'llama-server' -ErrorAction SilentlyContinue)) { break }
+    if (-not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) { break }
     try {
         $req = [System.Net.HttpWebRequest]::Create($h)
         $req.Proxy = $null
@@ -157,8 +210,11 @@ for ($i = 0; $i -lt 1800; $i++) {
         $req.Timeout = 2000
         $res = $req.GetResponse()
         $code = [int]$res.StatusCode
+        $sr = New-Object System.IO.StreamReader($res.GetResponseStream())
+        $body = $sr.ReadToEnd()
+        $sr.Close()
         $res.Close()
-        if ($code -eq 200) {
+        if ($code -eq 200 -and $body -match '"status"\s*:\s*"ok"') {
             Start-Process $u
             break
         }
@@ -168,11 +224,8 @@ for ($i = 0; $i -lt 1800; $i++) {
     try {
         Start-Process -FilePath $psExe -WindowStyle Hidden -ArgumentList @("-NoProfile", "-Command", $pollScript)
     } finally {
-        if ($null -eq $prevPollUrl) {
-            Remove-Item Env:LLAMA_POLL_URL -ErrorAction SilentlyContinue
-        } else {
-            $env:LLAMA_POLL_URL = $prevPollUrl
-        }
+        if ($null -eq $prevPollUrl) { Remove-Item Env:LLAMA_POLL_URL -ErrorAction SilentlyContinue } else { $env:LLAMA_POLL_URL = $prevPollUrl }
+        if ($null -eq $prevParentPid) { Remove-Item Env:LLAMA_PARENT_PID -ErrorAction SilentlyContinue } else { $env:LLAMA_PARENT_PID = $prevParentPid }
     }
 }
 
@@ -180,7 +233,7 @@ for ($i = 0; $i -lt 1800; $i++) {
 $serverArgs = @(
     "-hf", $Model,
     "-ngl", $GpuLayers.ToString(),
-    "--host", $HostAddr,
+    "--host", $normalizedHost,
     "--port", $Port.ToString()
 )
 
