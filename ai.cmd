@@ -3,8 +3,11 @@ setlocal DisableDelayedExpansion
 
 :: Capture script directory before enabling delayed expansion so paths containing "!" stay intact
 set "SCRIPT_DIR=%~dp0"
+set "PS_EXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 
 setlocal EnableExtensions EnableDelayedExpansion
+
+if not exist "!PS_EXE!" goto :missing_powershell
 
 :: Defaults (override safely via environment variables: LLAMA_MODEL, LLAMA_PORT, LLAMA_DIR, LLAMA_CHECK_ONLY)
 :: Note: This launcher intentionally ignores positional %1/%* CLI args to completely eliminate cmd.exe quote-escape injection.
@@ -18,17 +21,17 @@ if defined LLAMA_MODEL set "MODEL=!LLAMA_MODEL!"
 if defined LLAMA_PORT set "PORT=!LLAMA_PORT!"
 if "!LLAMA_CHECK_ONLY!"=="1" set "CHECK_ONLY=1"
 
-:: Validate MODEL and PORT against strict allowlists inside PowerShell (reading env vars directly, zero shell interpolation)
-powershell -NoProfile -Command "$m = $env:MODEL; $p = $env:PORT; if ($m -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(:[A-Za-z0-9._-]+)?$') { Write-Host '[Error] Invalid LLAMA_MODEL format. Expected owner/repo or owner/repo:quant.' -ForegroundColor Red; exit 1 }; if ($p -notmatch '^[0-9]+$' -or [int]$p -lt 1 -or [int]$p -gt 65535) { Write-Host '[Error] Invalid LLAMA_PORT. Expected an integer between 1 and 65535.' -ForegroundColor Red; exit 1 }"
+:: Validate MODEL and PORT against strict allowlists using absolute System32 PowerShell (prevents CWD binary hijacking, .. traversal, and -arg injection)
+"!PS_EXE!" -NoProfile -Command "$m = $env:MODEL; $p = $env:PORT; if ($m.Length -gt 200 -or $m -match '\.\.' -or $m -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*(:[A-Za-z0-9][A-Za-z0-9._-]*)?$') { Write-Host '[Error] Invalid LLAMA_MODEL format. Expected owner/repo or owner/repo:quant (no .. or leading punctuation).' -ForegroundColor Red; exit 1 }; if ($p -notmatch '^[0-9]+$' -or [int]$p -lt 1 -or [int]$p -gt 65535) { Write-Host '[Error] Invalid LLAMA_PORT. Expected an integer between 1 and 65535.' -ForegroundColor Red; exit 1 }"
 if errorlevel 1 goto :fail_exit
 
 set "URL=http://!HOST!:!PORT!"
 
-:: Locate llama-server.exe: 1) script directory, 2) LLAMA_DIR env var, 3) C:\llama.cpp
+:: Locate llama-server.exe (verify file, not directory): 1) script directory, 2) LLAMA_DIR env var, 3) C:\llama.cpp
 set "SERVER_EXE="
-if exist "!SCRIPT_DIR!llama-server.exe" set "SERVER_EXE=!SCRIPT_DIR!llama-server.exe"
-if not defined SERVER_EXE if defined LLAMA_DIR if exist "!LLAMA_DIR!\llama-server.exe" set "SERVER_EXE=!LLAMA_DIR!\llama-server.exe"
-if not defined SERVER_EXE if exist "C:\llama.cpp\llama-server.exe" set "SERVER_EXE=C:\llama.cpp\llama-server.exe"
+if exist "!SCRIPT_DIR!llama-server.exe" if not exist "!SCRIPT_DIR!llama-server.exe\" set "SERVER_EXE=!SCRIPT_DIR!llama-server.exe"
+if not defined SERVER_EXE if defined LLAMA_DIR if exist "!LLAMA_DIR!\llama-server.exe" if not exist "!LLAMA_DIR!\llama-server.exe\" set "SERVER_EXE=!LLAMA_DIR!\llama-server.exe"
+if not defined SERVER_EXE if exist "C:\llama.cpp\llama-server.exe" if not exist "C:\llama.cpp\llama-server.exe\" set "SERVER_EXE=C:\llama.cpp\llama-server.exe"
 
 if not defined SERVER_EXE goto :missing_server
 
@@ -45,11 +48,11 @@ echo.
 if "!CHECK_ONLY!"=="1" goto :check_ok
 
 :: Pre-check whether target TCP port is already in use (works on all Windows 10/11 editions without admin)
-powershell -NoProfile -Command "$p = [int]$env:PORT; $busy = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object { $_.Port -eq $p }; if ($busy) { exit 1 } else { exit 0 }"
+"!PS_EXE!" -NoProfile -Command "$p = [int]$env:PORT; $busy = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object { $_.Port -eq $p }; if ($busy) { exit 1 } else { exit 0 }"
 if errorlevel 1 goto :port_in_use
 
-:: Poll /health in the background (bypassing system HTTP proxies, waiting up to 30 minutes for first download)
-start "" powershell -NoProfile -WindowStyle Hidden -Command "$u = $env:URL; $h = $u + '/health'; for ($i = 0; $i -lt 1800; $i++) { Start-Sleep -Seconds 1; if ($i -ge 5 -and -not (Get-Process -Name 'llama-server' -ErrorAction SilentlyContinue)) { break }; try { $req = [System.Net.HttpWebRequest]::Create($h); $req.Proxy = $null; $req.Timeout = 2000; $res = $req.GetResponse(); $code = [int]$res.StatusCode; $res.Close(); if ($code -eq 200) { Start-Process $u; break } } catch {} }"
+:: Poll /health in the background (absolute PowerShell path, proxy bypass, no redirects, up to 30 min wait)
+start "" "!PS_EXE!" -NoProfile -WindowStyle Hidden -Command "$u = $env:URL; $h = $u + '/health'; for ($i = 0; $i -lt 1800; $i++) { Start-Sleep -Seconds 1; if ($i -ge 5 -and -not (Get-Process -Name 'llama-server' -ErrorAction SilentlyContinue)) { break }; try { $req = [System.Net.HttpWebRequest]::Create($h); $req.Proxy = $null; $req.AllowAutoRedirect = $false; $req.Timeout = 2000; $res = $req.GetResponse(); $code = [int]$res.StatusCode; $res.Close(); if ($code -eq 200) { Start-Process $u; break } } catch {} }"
 
 :: Run llama-server in the foreground so logs remain visible and Ctrl + C stops it cleanly
 "!SERVER_EXE!" -hf "!MODEL!" -ngl 99 --host "!HOST!" --port "!PORT!"
@@ -70,6 +73,10 @@ endlocal & endlocal & exit /b 1
 echo [Error] Could not find llama-server.exe.
 echo Download win-vulkan-x64.zip from https://github.com/ggml-org/llama.cpp/releases
 echo and extract it to C:\llama.cpp, or set the LLAMA_DIR environment variable.
+endlocal & endlocal & exit /b 1
+
+:missing_powershell
+echo [Error] Could not find Windows PowerShell at !PS_EXE!.
 endlocal & endlocal & exit /b 1
 
 :fail_exit

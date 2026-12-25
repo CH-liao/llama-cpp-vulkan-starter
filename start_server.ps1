@@ -2,9 +2,10 @@
 .SYNOPSIS
     Launches a local llama.cpp Vulkan inference server (OpenAI-compatible API + built-in Web UI).
 .DESCRIPTION
-    Auto-detects llama-server.exe, validates host/model/port inputs strictly, checks port availability,
-    passes API keys via environment variables instead of command-line arguments, warns on unauthenticated
-    non-loopback bindings, and optionally opens the Web UI automatically once the model is ready.
+    Auto-detects llama-server.exe, validates host/model/port inputs strictly (blocking path traversal,
+    leading-dash argument injection, and CWD binary hijacking), checks port availability, passes API keys
+    via LLAMA_API_KEY instead of process command lines, warns on unauthenticated non-loopback bindings,
+    and optionally opens the Web UI automatically once the model is ready.
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\start_server.ps1
     powershell -ExecutionPolicy Bypass -File .\start_server.ps1 -OpenBrowser
@@ -14,7 +15,7 @@
 param(
     [string]$LlamaDir = "",
 
-    [ValidatePattern("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(:[A-Za-z0-9._-]+)?$")]
+    [ValidateNotNullOrEmpty()]
     [string]$Model = "bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M",
 
     [ValidateRange(0, 999)]
@@ -33,7 +34,13 @@ param(
     [switch]$CheckOnly
 )
 
-# 1. Strictly validate HostAddr: allow only 'localhost' or a valid IPv4/IPv6 address
+# 1. Strictly validate Model: alphanumeric segment starts, no ".." traversal, bounded length
+if ($Model.Length -gt 200 -or $Model -match '\.\.' -or $Model -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*(:[A-Za-z0-9][A-Za-z0-9._-]*)?$') {
+    Write-Host "[Error] Invalid -Model value. Expected owner/repo or owner/repo:quant (no '..' or leading punctuation)." -ForegroundColor Red
+    exit 1
+}
+
+# 2. Strictly validate HostAddr: allow only 'localhost' or a valid IPv4/IPv6 address
 $parsedIp = $null
 $isLocalhostName = ($HostAddr.ToLowerInvariant() -eq "localhost")
 $isValidIp = [System.Net.IPAddress]::TryParse($HostAddr, [ref]$parsedIp)
@@ -42,14 +49,14 @@ if (-not $isLocalhostName -and -not $isValidIp) {
     exit 1
 }
 
-# 2. Resolve llama-server.exe path
+# 3. Resolve llama-server.exe path (verify Leaf file, never a directory)
 # If -LlamaDir is explicitly provided, do NOT silently fall back to another directory
 $resolvedDir = $null
 if (-not [string]::IsNullOrWhiteSpace($LlamaDir)) {
-    if (Test-Path (Join-Path $LlamaDir "llama-server.exe")) {
+    if (Test-Path -LiteralPath (Join-Path $LlamaDir "llama-server.exe") -PathType Leaf) {
         $resolvedDir = $LlamaDir
     } else {
-        Write-Host "[Error] Could not find llama-server.exe in the specified -LlamaDir: $LlamaDir" -ForegroundColor Red
+        Write-Host "[Error] Could not find llama-server.exe file in the specified -LlamaDir." -ForegroundColor Red
         exit 1
     }
 } else {
@@ -59,7 +66,7 @@ if (-not [string]::IsNullOrWhiteSpace($LlamaDir)) {
     $candidates += "C:\llama.cpp"
 
     foreach ($dir in $candidates) {
-        if ($dir -and (Test-Path (Join-Path $dir "llama-server.exe"))) {
+        if ($dir -and (Test-Path -LiteralPath (Join-Path $dir "llama-server.exe") -PathType Leaf)) {
             $resolvedDir = $dir
             break
         }
@@ -77,18 +84,20 @@ if (-not [string]::IsNullOrWhiteSpace($LlamaDir)) {
 $serverExe = Join-Path $resolvedDir "llama-server.exe"
 $cliExe = Join-Path $resolvedDir "llama-cli.exe"
 
-# 3. Security check: warn if exposing an unauthenticated server outside loopback
+# 4. Security check: consider both -ApiKey and inherited $env:LLAMA_API_KEY consistently
+$effectiveApiKey = if (-not [string]::IsNullOrWhiteSpace($ApiKey)) { $ApiKey } else { $env:LLAMA_API_KEY }
+$hasApiKey = -not [string]::IsNullOrWhiteSpace($effectiveApiKey)
 $isLoopback = $isLocalhostName -or ($isValidIp -and [System.Net.IPAddress]::IsLoopback($parsedIp))
-if ((-not $isLoopback) -and [string]::IsNullOrWhiteSpace($ApiKey)) {
+if ((-not $isLoopback) -and (-not $hasApiKey)) {
     Write-Host "==================================================================" -ForegroundColor Red
-    Write-Host "[SECURITY WARNING] Binding to '$HostAddr' without -ApiKey!" -ForegroundColor Red
+    Write-Host "[SECURITY WARNING] Binding to '$HostAddr' without an API key!" -ForegroundColor Red
     Write-Host "Anyone on your local network can access your API and GPU without" -ForegroundColor Yellow
-    Write-Host "authentication. Use -HostAddr 127.0.0.1 or specify -ApiKey." -ForegroundColor Yellow
+    Write-Host "authentication. Use -HostAddr 127.0.0.1 or set -ApiKey / LLAMA_API_KEY." -ForegroundColor Yellow
     Write-Host "==================================================================" -ForegroundColor Red
     Write-Host ""
 }
 
-# 4. Check if the target TCP port is already occupied
+# 5. Check if the target TCP port is already occupied
 $portInUse = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() |
     Where-Object { $_.Port -eq $Port }
 if ($portInUse) {
@@ -97,8 +106,8 @@ if ($portInUse) {
     exit 1
 }
 
-# 5. List detected inference devices to confirm Vulkan GPU support
-if (Test-Path $cliExe) {
+# 6. List detected inference devices to confirm Vulkan GPU support
+if (Test-Path -LiteralPath $cliExe -PathType Leaf) {
     Write-Host "=== Detected Inference Devices ===" -ForegroundColor Cyan
     & $cliExe --list-devices
     Write-Host ""
@@ -119,7 +128,7 @@ Write-Host "Model        : $Model"
 Write-Host "GPU Layers   : $GpuLayers (-ngl)"
 Write-Host "Web UI       : $webUrl"
 Write-Host "API Endpoint : $webUrl/v1"
-if (-not [string]::IsNullOrWhiteSpace($ApiKey)) {
+if ($hasApiKey) {
     Write-Host "API Auth     : Enabled (passed via LLAMA_API_KEY env var)" -ForegroundColor Cyan
 }
 Write-Host "Press Ctrl + C to stop the server cleanly and release memory." -ForegroundColor DarkGray
@@ -130,8 +139,9 @@ if ($CheckOnly) {
     exit 0
 }
 
-# 6. Optionally launch a background poller passing the URL strictly via environment variable (zero script interpolation)
+# 7. Optionally launch a background poller via absolute System32 PowerShell (no CWD hijack, no script interpolation, no redirects)
 if ($OpenBrowser) {
+    $psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
     $prevPollUrl = $env:LLAMA_POLL_URL
     $env:LLAMA_POLL_URL = $webUrl
     $pollScript = @'
@@ -143,6 +153,7 @@ for ($i = 0; $i -lt 1800; $i++) {
     try {
         $req = [System.Net.HttpWebRequest]::Create($h)
         $req.Proxy = $null
+        $req.AllowAutoRedirect = $false
         $req.Timeout = 2000
         $res = $req.GetResponse()
         $code = [int]$res.StatusCode
@@ -155,7 +166,7 @@ for ($i = 0; $i -lt 1800; $i++) {
 }
 '@
     try {
-        Start-Process -FilePath "powershell.exe" -WindowStyle Hidden -ArgumentList @("-NoProfile", "-Command", $pollScript)
+        Start-Process -FilePath $psExe -WindowStyle Hidden -ArgumentList @("-NoProfile", "-Command", $pollScript)
     } finally {
         if ($null -eq $prevPollUrl) {
             Remove-Item Env:LLAMA_POLL_URL -ErrorAction SilentlyContinue
@@ -165,7 +176,7 @@ for ($i = 0; $i -lt 1800; $i++) {
     }
 }
 
-# 7. Pass API key via LLAMA_API_KEY env var (avoids exposing secret in process command line) and run llama-server
+# 8. Pass API key via LLAMA_API_KEY env var (avoids exposing secret in process command line) and run llama-server
 $serverArgs = @(
     "-hf", $Model,
     "-ngl", $GpuLayers.ToString(),
@@ -175,8 +186,8 @@ $serverArgs = @(
 
 $prevApiKey = $env:LLAMA_API_KEY
 try {
-    if (-not [string]::IsNullOrWhiteSpace($ApiKey)) {
-        $env:LLAMA_API_KEY = $ApiKey
+    if ($hasApiKey) {
+        $env:LLAMA_API_KEY = $effectiveApiKey
     }
     & $serverExe @serverArgs
     $exitCode = $LASTEXITCODE

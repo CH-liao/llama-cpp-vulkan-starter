@@ -36,18 +36,25 @@ def is_loopback_url(url: str) -> bool:
 
 
 def validate_base_url(url: str, api_key: str) -> None:
-    """Validate URL scheme/host and warn before sending a real API key over plaintext remote HTTP."""
+    """Validate URL scheme/host and block plaintext API key transmission to non-loopback hosts by default."""
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         print(
-            f"[Config Error] Invalid LOCAL_LLM_BASE_URL '{url}'. Expected http:// or https:// URL.",
+            "[Config Error] Invalid LOCAL_LLM_BASE_URL. Expected an http:// or https:// URL.",
             file=sys.stderr,
         )
         sys.exit(1)
 
     if parsed.scheme == "http" and not is_loopback_url(url) and api_key != "local-no-key-needed":
+        if os.environ.get("LOCAL_LLM_ALLOW_INSECURE_HTTP") != "1":
+            print(
+                "[Security Error] Refusing to send an API key over unencrypted HTTP to a non-loopback host.\n"
+                "Use https:// instead, or explicitly set LOCAL_LLM_ALLOW_INSECURE_HTTP=1 to override.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
         print(
-            f"[Security Warning] Sending an API key over unencrypted HTTP to non-loopback host '{parsed.hostname}'.",
+            "[Security Warning] Sending an API key over unencrypted HTTP (override enabled).",
             file=sys.stderr,
         )
 
@@ -66,7 +73,8 @@ def ask_local_model(
     # Bypass system HTTP_PROXY/HTTPS_PROXY for loopback connections so campus/corporate proxies do not break localhost
     trust_env = not is_loopback_url(base_url)
 
-    with httpx.Client(trust_env=trust_env, timeout=timeout_sec) as http_client:
+    # Explicitly disable HTTP redirects so Authorization headers cannot be leaked to third-party hosts
+    with httpx.Client(trust_env=trust_env, follow_redirects=False, timeout=timeout_sec) as http_client:
         client = OpenAI(
             base_url=base_url,
             api_key=api_key,

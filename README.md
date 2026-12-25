@@ -118,8 +118,9 @@ powershell -ExecutionPolicy Bypass -File .\monitor_gpu.ps1 -Samples 5 -IntervalS
 ## Security Notes
 
 * **Loopback-Only by Default**: Both `ai.cmd` and `start_server.ps1` bind strictly to `127.0.0.1` so the inference server is unreachable from other devices on your Wi-Fi or LAN.
-* **Batch & Script Injection Hardening**: `ai.cmd` intentionally avoids expanding raw `%1`/`%*` CLI arguments to eliminate Windows `cmd.exe` quote-escape injection; `start_server.ps1` enforces strict IP/model allowlists and passes URLs and `LLAMA_API_KEY` through environment variables rather than interpolated script strings or process command lines.
-* **LAN Exposure Protection**: If you intentionally bind `start_server.ps1` to `0.0.0.0` or a LAN IP, always pass `-ApiKey "<strong-random-token>"` (otherwise anyone on the same network can consume your GPU without authentication).
+* **Batch, Script & Binary-Hijack Hardening**: `ai.cmd` ignores positional `%1`/`%*` CLI arguments (preventing `cmd.exe` quote-escape injection), invokes PowerShell exclusively via its absolute `%SystemRoot%\System32\...` path (preventing CWD/PATH binary hijacking), and disables HTTP redirects on health probes; `start_server.ps1` rejects `..` path traversal, leading-dash arguments, and non-IP hosts while passing URLs and `LLAMA_API_KEY` via environment variables rather than interpolated script strings or process command lines.
+* **Fail-Closed Credential Transport**: `test_local_llm.py` disables HTTP redirects (`follow_redirects=False`) and refuses to transmit non-default API keys over unencrypted non-loopback `http://` unless `LOCAL_LLM_ALLOW_INSECURE_HTTP=1` is explicitly set.
+* **LAN Exposure Protection**: If you intentionally bind `start_server.ps1` to `0.0.0.0` or a LAN IP, always pass `-ApiKey "<strong-random-token>"` (or set `LLAMA_API_KEY`) so other devices on the network cannot consume your GPU without authentication.
 * **Supply Chain Hygiene**: Only download prebuilt `llama.cpp` binaries from the official `ggml-org/llama.cpp` GitHub Releases page and trusted GGUF repositories on Hugging Face.
 
 ---
