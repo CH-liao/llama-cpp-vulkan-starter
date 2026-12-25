@@ -26,8 +26,9 @@ if defined LLAMA_PORT set "PORT=!LLAMA_PORT!"
 if "!LLAMA_CHECK_ONLY!"=="1" set "CHECK_ONLY=1"
 
 :: Validate MODEL, PORT, and LLAMA_DIR strictly inside System32 PowerShell BEFORE any filesystem access
-:: Blocks UNC/SMB paths (\\server\share -> NTLM hash leak), ".." traversal, and leading-punctuation arg injection
-"!PS_EXE!" -NoProfile -Command "$m = $env:MODEL; $p = $env:PORT; $d = $env:LLAMA_DIR; if ($m.Length -gt 200 -or $m -match '\.\.' -or $m -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*(:[A-Za-z0-9][A-Za-z0-9._-]*)?$') { Write-Host '[Error] Invalid LLAMA_MODEL format. Expected owner/repo or owner/repo:quant (no .. or leading punctuation).' -ForegroundColor Red; exit 1 }; if ($p -notmatch '^[0-9]+$' -or [int]$p -lt 1 -or [int]$p -gt 65535) { Write-Host '[Error] Invalid LLAMA_PORT. Expected an integer between 1 and 65535.' -ForegroundColor Red; exit 1 }; if ($d) { if ($d -match '^(?:\\\\|//)' -or $d -match '\.\.' -or $d -notmatch '^[A-Za-z]:\\') { Write-Host '[Error] Invalid LLAMA_DIR. Must be a local drive path (e.g., C:\llama.cpp); UNC/network and relative paths are blocked.' -ForegroundColor Red; exit 1 } }"
+:: Blocks UNC/SMB paths (\\server\share -> NTLM hash leak), ".." traversal, leading-punctuation arg injection,
+:: and batch quote/metacharacter injection (", &, |, <, >, %, ^, ;, control chars)
+"!PS_EXE!" -NoProfile -Command "$m = $env:MODEL; $p = $env:PORT; $d = $env:LLAMA_DIR; if ($m.Length -gt 200 -or $m -match '\.\.' -or $m -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*(:[A-Za-z0-9][A-Za-z0-9._-]*)?$') { Write-Host '[Error] Invalid LLAMA_MODEL format. Expected owner/repo or owner/repo:quant (no .. or leading punctuation).' -ForegroundColor Red; exit 1 }; if ($p -notmatch '^[0-9]+$' -or [int]$p -lt 1 -or [int]$p -gt 65535) { Write-Host '[Error] Invalid LLAMA_PORT. Expected an integer between 1 and 65535.' -ForegroundColor Red; exit 1 }; if ($d) { if ($d -match '^(?:\\\\|//)' -or $d -match '\.\.' -or $d -match '[\x22\x26\x7c\x3c\x3e\x25\x5e\x3b\x00-\x1f]' -or $d -notmatch '^[A-Za-z]:\\') { Write-Host '[Error] Invalid LLAMA_DIR. Must be a clean local drive path (e.g., C:\llama.cpp); UNC, relative, and shell metacharacter paths are blocked.' -ForegroundColor Red; exit 1 } }"
 if errorlevel 1 goto :fail_exit
 
 set "URL=http://!HOST!:!PORT!"

@@ -36,11 +36,12 @@ param(
 
 function Test-SafeLocalDirectoryPath {
     param([string]$PathValue)
-    # Reject UNC/SMB paths (\\server\share), forward-slash network paths, relative paths, and ".." traversal
-    # Checked strictly BEFORE any Test-Path call so Windows never sends outbound SMB / NTLMv2 traffic
+    # Reject UNC/SMB paths (\\server\share), forward-slash network paths, relative paths, ".." traversal,
+    # and shell metacharacters (", &, |, <, >, %, ^, ;, control chars) BEFORE any Test-Path call
     if ([string]::IsNullOrWhiteSpace($PathValue)) { return $false }
     if ($PathValue -match '^(?:\\\\|//)') { return $false }
     if ($PathValue -match '\.\.') { return $false }
+    if ($PathValue -match '[\x22\x26\x7c\x3c\x3e\x25\x5e\x3b\x00-\x1f]') { return $false }
     if ($PathValue -notmatch '^[A-Za-z]:\\') { return $false }
     return $true
 }

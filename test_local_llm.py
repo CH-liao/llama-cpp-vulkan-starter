@@ -131,7 +131,7 @@ def ask_local_model(
             sys.exit(130)
         except APIConnectionError:
             print(
-                f"[Connection Error] Could not reach the local server at {base_url}.\n"
+                f"[Connection Error] Could not reach the local server at {sanitize_terminal_text(base_url)}.\n"
                 "Make sure you have started .\\ai (or start_server.ps1) in another terminal "
                 "and waited for the model to finish loading.",
                 file=sys.stderr,
@@ -139,7 +139,7 @@ def ask_local_model(
             sys.exit(1)
         except APITimeoutError:
             print(
-                f"[Timeout] The server at {base_url} did not respond within {timeout_sec:.0f}s.\n"
+                f"[Timeout] The server at {sanitize_terminal_text(base_url)} did not respond within {timeout_sec:.0f}s.\n"
                 "The model may still be loading or processing a very long prompt.",
                 file=sys.stderr,
             )
