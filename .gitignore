@@ -1,4 +1,4 @@
-# 大型語言模型權重與快取（GitHub 單檔上限 100 MiB，切勿上傳）
+# Large language model weights and caches (GitHub enforces a 100 MiB file limit)
 *.gguf
 *.bin
 *.safetensors
@@ -6,7 +6,7 @@
 *.pth
 *.onnx
 
-# llama.cpp 預編譯執行檔、動態函式庫與壓縮包
+# Precompiled llama.cpp binaries, shared libraries, and archives
 *.exe
 *.dll
 *.zip
@@ -14,7 +14,7 @@
 llama-cpp/
 llama.cpp/
 
-# Python 虛擬環境與編譯快取
+# Python virtual environments and bytecode caches
 .venv/
 venv/
 env/
@@ -23,11 +23,11 @@ __pycache__/
 *$py.class
 .pytest_cache/
 
-# 環境變數與機密設定
+# Environment variables and secrets
 .env
 .env.*
 
-# 系統與編輯器暫存檔
+# OS and editor temporary files
 .DS_Store
 Thumbs.db
 .vscode/

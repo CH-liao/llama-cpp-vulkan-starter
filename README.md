@@ -1,87 +1,87 @@
-# llama.cpp Vulkan Starter（Windows + Intel Arc GPU 本地 LLM 部署專案）
+# llama.cpp Vulkan Starter (Windows + Intel Arc GPU Local LLM Setup)
 
-這是一份針對 **Windows 無 NVIDIA 獨立顯卡筆電（Intel Arc 整合式顯示晶片 / AMD GPU）** 打造的本地大型語言模型（LLM）實戰部署套件。  
-透過 [`llama.cpp`](https://github.com/ggml-org/llama.cpp) 的 **Vulkan GPU 加速後端**，無須安裝 Linux、WSL2 或 CUDA，即可完全離線在本機執行 4-bit 量化模型（以 `Qwen2.5-7B-Instruct` 為例），並同時提供內建網頁聊天室與 OpenAI 相容 API。
+A clean, beginner-friendly starter kit for running local Large Language Models (LLMs) on **Windows laptops without a discrete NVIDIA GPU** (such as Intel Arc integrated graphics or AMD GPUs).  
+Powered by the **Vulkan GPU backend** of [`llama.cpp`](https://github.com/ggml-org/llama.cpp), this setup runs quantized 4-bit models (e.g., `Qwen2.5-7B-Instruct`) completely offline—no Linux, WSL2, or CUDA required—providing both a built-in Web Chat UI and an OpenAI-compatible local API.
 
 ---
 
-## 硬體實測環境與效能驗證
+## Verified Hardware & Benchmark Environment
 
-| 項目 | 實測規格 / 數據 |
+| Component | Tested Specification / Result |
 | :--- | :--- |
-| **處理器 (CPU)** | Intel Core Ultra 9 185H（16 核心 / 22 執行緒） |
-| **系統記憶體 (RAM)** | 32 GB |
-| **顯示卡 (GPU)** | Intel Arc Graphics（iGPU，透過 Vulkan 加速） |
-| **推論引擎版本** | `llama.cpp` Windows Vulkan 預編譯版（`b13710-bin-win-vulkan-x64`） |
-| **測試模型** | `bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M`（約 `4.68 GB`） |
-| **實測共享 GPU 記憶體** | 約 `6547.1 MB`（約 `6.39 GB`，含權重與 KV Cache） |
-| **實測推論負載 (`engtype_compute`)** | 穩定滿載 **`98.8% ～ 99.5%`**（已確認 100% 透過 GPU Compute 加速運算） |
+| **CPU** | Intel Core Ultra 9 185H (16 Cores / 22 Threads) |
+| **System RAM** | 32 GB |
+| **GPU** | Intel Arc Graphics (iGPU via Vulkan backend) |
+| **Inference Engine** | `llama.cpp` Windows Vulkan prebuilt (`b13710-bin-win-vulkan-x64`) |
+| **Tested Model** | `bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M` (~`4.68 GB`) |
+| **Shared GPU Memory Used** | ~`6547.1 MB` (~`6.39 GB`, including weights and KV Cache) |
+| **Peak Compute Load (`engtype_compute`)** | **`98.8% – 99.5%`** sustained (confirmed full Vulkan GPU offload) |
 
 ---
 
-## 專案結構
+## Project Structure
 
 ```text
 llama-cpp-vulkan-starter/
-├── .gitignore          # 排除大型 .gguf 模型權重、.exe/.dll 執行檔與虛擬環境
-├── README.md           # 專案說明與完整實作指南
-├── requirements.txt    # Python 相依套件清單（openai SDK）
-├── start_server.ps1    # 一鍵偵測 Vulkan 裝置並啟動 llama-server 的 PowerShell 腳本
-├── test_local_llm.py   # 透過 OpenAI 相容端點串流呼叫本機模型的 Python 範例
-└── monitor_gpu.ps1     # 即時讀取 llama-server 記憶體與 GPU Compute 使用率的監控腳本
+├── .gitignore          # Excludes large .gguf weights, .exe/.dll binaries, and virtualenvs
+├── README.md           # Project overview, setup guide, and hardware telemetry notes
+├── requirements.txt    # Python dependencies (openai SDK)
+├── start_server.ps1    # One-command launcher for llama-server with Vulkan GPU offloading
+├── test_local_llm.py   # Streaming Python client using the OpenAI-compatible local endpoint
+└── monitor_gpu.ps1     # Real-time Windows Performance Counter monitor for GPU Compute load
 ```
 
-> **為什麼這個儲存庫不包含 `.gguf` 模型檔與 `llama-server.exe`？**  
-> GitHub 單一檔案上限為 **100 MiB**（免費版 Git LFS 上限亦僅 **2 GB**），無法也不應存放動輒數 GB 的模型權重或預編譯二進位檔。本專案遵循業界標準做法：**程式碼與自動化腳本放 GitHub，模型由 `llama-server -hf` 自動從 Hugging Face 下載並快取於本機。**
+> **Why are `.gguf` model weights and `llama-server.exe` excluded from this repository?**  
+> GitHub enforces a strict **100 MiB** per-file push limit (and Git LFS caps free accounts at **2 GB** per file). Following standard ML engineering practice, **source code and automation scripts live on GitHub**, while model weights are fetched and cached automatically from Hugging Face via `llama-server -hf`.
 
 ---
 
-## 快速上手（Windows）
+## Quick Start (Windows)
 
-### 1. 下載 `llama.cpp`（Vulkan 預編譯版）
+### 1. Download `llama.cpp` (Windows Vulkan Prebuilt)
 
-1. 前往 [ggml-org/llama.cpp Releases](https://github.com/ggml-org/llama.cpp/releases)。
-2. 在最新版本中下載名稱符合 **`llama-bXXXX-bin-win-vulkan-x64.zip`** 的檔案。
-3. 解壓縮至 `C:\llama.cpp`（確認資料夾內直接包含 `llama-cli.exe` 與 `llama-server.exe`）。
+1. Go to the official [ggml-org/llama.cpp Releases](https://github.com/ggml-org/llama.cpp/releases) page.
+2. Download the latest archive matching **`llama-bXXXX-bin-win-vulkan-x64.zip`**.
+3. Extract the contents directly into `C:\llama.cpp` (confirm `llama-cli.exe` and `llama-server.exe` sit directly inside `C:\llama.cpp`).
 
-### 2. 啟動本地模型伺服器
+### 2. Launch the Local Inference Server
 
-在專案資料夾開啟 PowerShell 並執行：
+Open PowerShell in this repository directory and run:
 
 ```powershell
 .\start_server.ps1
 ```
 
-* 首次啟動會自動從 Hugging Face 下載 `Qwen2.5-7B-Instruct-Q4_K_M.gguf`（約 `4.68 GB`）並快取在本機，之後啟動即可秒開。
-* 看到伺服器監聽 `http://127.0.0.1:8080` 後，直接用瀏覽器打開 **http://127.0.0.1:8080** 即可使用內建網頁聊天室。
-* 也可以透過參數切換不同模型或連接埠：
+* On the first run, `llama-server` automatically downloads and caches `Qwen2.5-7B-Instruct-Q4_K_M.gguf` (~`4.68 GB`) from Hugging Face. Subsequent launches start almost immediately from cache.
+* Once the server reports it is listening on `http://127.0.0.1:8080`, open **http://127.0.0.1:8080** in your browser to use the built-in Chat Web UI.
+* You can override the model or port with parameters:
   ```powershell
   .\start_server.ps1 -Model "bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M" -Port 8080
   ```
 
-### 3. 用 Python 串接本機 API
+### 3. Call the Local API from Python
 
-另開一個終端機視窗，安裝套件並執行測試程式：
+Open a second terminal window, install the OpenAI Python SDK, and run the streaming client:
 
 ```powershell
 pip install -r requirements.txt
-python .\test_local_llm.py "請用一句話解釋什麼是時間複雜度？"
+python .\test_local_llm.py "Explain time complexity in one sentence."
 ```
 
-### 4. 即時監測 GPU Compute 滿載狀態
+### 4. Monitor Real-Time GPU Compute Utilization
 
-當模型正在生成文字時，可於另一個 PowerShell 視窗執行監測腳本，直接查看 `llama-server` 的共享 GPU 記憶體與 `engtype_compute` 即時使用率：
+While the model is actively generating tokens, run the monitor script in another PowerShell window to inspect shared GPU memory and `engtype_compute` utilization:
 
 ```powershell
 .\monitor_gpu.ps1 -Samples 5 -IntervalSec 1
 ```
 
-*(提示：在 Windows 工作管理員 `Task Manager` → `Performance` → `GPU 0` 中，可將其中一張引擎圖表切換為 `Compute` 以即時觀察 60 秒負載曲線。)*
+*(Tip: In Windows `Task Manager` → `Performance` → `GPU 0`, switch one of the engine graphs to `Compute` to watch the 60-second utilization curve live.)*
 
 ---
 
-## 致謝與參考資源
+## Acknowledgments
 
-* [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT License）
-* [Qwen/Qwen2.5-7B-Instruct](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct)（Apache 2.0 License）
-* [bartowski/Qwen2.5-7B-Instruct-GGUF](https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF)（imatrix GGUF 量化版）
+* [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT License)
+* [Qwen/Qwen2.5-7B-Instruct](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct) (Apache 2.0 License)
+* [bartowski/Qwen2.5-7B-Instruct-GGUF](https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF) (imatrix GGUF quantizations)

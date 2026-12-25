@@ -1,9 +1,9 @@
 ﻿<#
 .SYNOPSIS
-    即時監測 llama-server 的記憶體佔用與 Windows GPU Compute 引擎使用率
+    Monitors real-time memory usage and Windows GPU Compute utilization for llama-server.
 .DESCRIPTION
-    透過 Windows 效能計數器 (Performance Counters) 讀取 llama-server 行程所消耗的
-    系統記憶體、共享 GPU 記憶體 (Shared Usage) 與各 GPU 引擎即時負載。
+    Reads Windows Performance Counters to inspect llama-server system RAM,
+    shared/dedicated GPU memory allocation, and per-engine GPU utilization percentages.
 .EXAMPLE
     .\monitor_gpu.ps1
     .\monitor_gpu.ps1 -Samples 10 -IntervalSec 1
@@ -14,24 +14,24 @@ param(
     [int]$IntervalSec = 1
 )
 
-# 1. 檢查 llama-server 行程是否存在
+# 1. Check whether llama-server is currently running
 $proc = Get-Process -Name "llama-server" -ErrorAction SilentlyContinue
 if (-not $proc) {
-    Write-Host "[提示] 目前沒有偵測到執行中的 llama-server 行程。" -ForegroundColor Yellow
-    Write-Host "請先執行 .\start_server.ps1 啟動模型後再進行監測。" -ForegroundColor Yellow
+    Write-Host "[Info] No running llama-server process detected." -ForegroundColor Yellow
+    Write-Host "Start the server with .\start_server.ps1 first, then run this monitor again." -ForegroundColor Yellow
     exit 0
 }
 
-Write-Host "=== llama-server 行程狀態 ===" -ForegroundColor Cyan
+Write-Host "=== llama-server Process Status ===" -ForegroundColor Cyan
 $proc | Select-Object Id, ProcessName,
     @{ N = "RAM_GB"; E = { [math]::Round($_.WorkingSet64 / 1GB, 2) } },
     @{ N = "CPU_Sec"; E = { [math]::Round($_.CPU, 2) } } | Format-Table -AutoSize
 
-# 建立每個 PID 的前綴清單，支援多個執行個體辨識
+# Build PID prefix list to tag all matching llama-server instances
 $pidPrefixes = @($proc | ForEach-Object { "pid_$($_.Id)_" })
 
-# 2. 讀取 llama-server 的 GPU 共享／專用記憶體使用量
-Write-Host "=== llama-server GPU 記憶體佔用 ===" -ForegroundColor Cyan
+# 2. Query GPU shared and dedicated memory consumed by llama-server
+Write-Host "=== llama-server GPU Memory Usage ===" -ForegroundColor Cyan
 $memCounters = (Get-Counter '\GPU Process Memory(*)\Shared Usage', '\GPU Process Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples
 foreach ($sample in $memCounters) {
     $matched = $false
@@ -48,22 +48,22 @@ foreach ($sample in $memCounters) {
     }
 }
 
-# 3. 連續取樣 GPU Engine 即時使用率（Vulkan LLM 運算主要反映在 engtype_compute）
+# 3. Sample live GPU engine utilization (Vulkan LLM workloads primarily use engtype_compute)
 Write-Host ""
-Write-Host "=== GPU 引擎即時負載取樣（共 $Samples 次，間隔 $IntervalSec 秒）===" -ForegroundColor Green
+Write-Host "=== Live GPU Engine Utilization ($Samples samples, ${IntervalSec}s interval) ===" -ForegroundColor Green
 $gpuSamples = Get-Counter '\GPU Engine(*)\Utilization Percentage' -SampleInterval $IntervalSec -MaxSamples $Samples -ErrorAction SilentlyContinue
 
 $tick = 0
 foreach ($snap in $gpuSamples) {
     $tick++
-    Write-Host ("--- 第 {0} 次取樣 ({1}) ---" -f $tick, $snap.Timestamp.ToString("HH:mm:ss")) -ForegroundColor Yellow
+    Write-Host ("--- Sample {0} ({1}) ---" -f $tick, $snap.Timestamp.ToString("HH:mm:ss")) -ForegroundColor Yellow
     $active = $snap.CounterSamples |
         Where-Object { $_.CookedValue -gt 0.5 } |
         Sort-Object CookedValue -Descending |
         Select-Object -First 8
 
     if (-not $active) {
-        Write-Host "  (目前無高負載 GPU 引擎活動)" -ForegroundColor DarkGray
+        Write-Host "  (No active high-utilization GPU engines detected)" -ForegroundColor DarkGray
         continue
     }
 
