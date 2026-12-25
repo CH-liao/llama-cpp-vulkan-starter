@@ -15,7 +15,7 @@ Powered by the **Vulkan GPU backend** of [`llama.cpp`](https://github.com/ggml-o
 | **Inference Engine** | `llama.cpp` Windows Vulkan prebuilt (`b13710-bin-win-vulkan-x64`) |
 | **Tested Model** | `bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M` (~`4.68 GB`) |
 | **Shared GPU Memory Used** | ~`6547.1 MB` (~`6.39 GB`, including weights and KV Cache) |
-| **Peak Compute Load (`engtype_compute`)** | **`98.8% – 99.5%`** sustained (confirmed full Vulkan GPU offload) |
+| **Peak Compute Load (`engtype_compute`)** | **`98.8% - 99.5%`** sustained (confirmed full Vulkan GPU offload) |
 
 ---
 
@@ -26,7 +26,8 @@ llama-cpp-vulkan-starter/
 ├── .gitignore          # Excludes large .gguf weights, .exe/.dll binaries, and virtualenvs
 ├── README.md           # Project overview, setup guide, and hardware telemetry notes
 ├── requirements.txt    # Python dependencies (openai SDK)
-├── start_server.ps1    # One-command launcher for llama-server with Vulkan GPU offloading
+├── ai.cmd              # Ultra-short launcher (.\ai) that starts the server and auto-opens the Web UI
+├── start_server.ps1    # PowerShell launcher with device listing and custom flag support
 ├── test_local_llm.py   # Streaming Python client using the OpenAI-compatible local endpoint
 └── monitor_gpu.ps1     # Real-time Windows Performance Counter monitor for GPU Compute load
 ```
@@ -44,20 +45,26 @@ llama-cpp-vulkan-starter/
 2. Download the latest archive matching **`llama-bXXXX-bin-win-vulkan-x64.zip`**.
 3. Extract the contents directly into `C:\llama.cpp` (confirm `llama-cli.exe` and `llama-server.exe` sit directly inside `C:\llama.cpp`).
 
-### 2. Launch the Local Inference Server
+### 2. Launch the Local AI & Auto-Open the Web UI (`.\ai`)
 
-Open PowerShell in this repository directory and run:
+Open PowerShell or Command Prompt in this repository directory and run:
 
 ```powershell
-.\start_server.ps1
+.\ai
 ```
 
-* On the first run, `llama-server` automatically downloads and caches `Qwen2.5-7B-Instruct-Q4_K_M.gguf` (~`4.68 GB`) from Hugging Face. Subsequent launches start almost immediately from cache.
-* Once the server reports it is listening on `http://127.0.0.1:8080`, open **http://127.0.0.1:8080** in your browser to use the built-in Chat Web UI.
-* You can override the model or port with parameters:
+*(In Command Prompt, just type `ai`, or double-click `ai.cmd` in File Explorer.)*
+
+* Automatically locates `llama-server.exe` in the current folder, `%LLAMA_DIR%`, or `C:\llama.cpp`.
+* On the first run, `llama-server` downloads and caches `Qwen2.5-7B-Instruct-Q4_K_M.gguf` (~`4.68 GB`) from Hugging Face. Subsequent launches start almost immediately from cache.
+* Polls `http://127.0.0.1:8080/health` in the background and **automatically opens http://127.0.0.1:8080 in your default browser** as soon as the model finishes loading.
+* Press **`Ctrl + C`** in the terminal window when done to stop the server and release memory.
+* To temporarily try another Hugging Face GGUF model, pass it as an argument:
   ```powershell
-  .\start_server.ps1 -Model "bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M" -Port 8080
+  .\ai bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M
   ```
+
+*(Alternative: You can also use `.\start_server.ps1 -Port 8080` if you prefer PowerShell with explicit parameters and Vulkan device enumeration.)*
 
 ### 3. Call the Local API from Python
 
@@ -76,7 +83,7 @@ While the model is actively generating tokens, run the monitor script in another
 .\monitor_gpu.ps1 -Samples 5 -IntervalSec 1
 ```
 
-*(Tip: In Windows `Task Manager` → `Performance` → `GPU 0`, switch one of the engine graphs to `Compute` to watch the 60-second utilization curve live.)*
+*(Tip: In Windows `Task Manager` -> `Performance` -> `GPU 0`, switch one of the engine graphs to `Compute` to watch the 60-second utilization curve live.)*
 
 ---
 
