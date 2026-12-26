@@ -5,7 +5,7 @@
     Hardened launcher that enforces canonical IP/model validation, blocks UNC/SMB network paths
     before filesystem access (preventing NTLM hash leaks), resolves System32 via Win32 SpecialFolder
     APIs (resisting SystemRoot pollution), passes API keys via LLAMA_API_KEY instead of process
-    command lines, warns on unauthenticated LAN bindings, and supports PID-bound browser auto-open.
+    command lines, refuses unauthenticated LAN bindings, and supports PID-bound browser auto-open.
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\start_server.ps1
     powershell -ExecutionPolicy Bypass -File .\start_server.ps1 -OpenBrowser
@@ -135,13 +135,12 @@ $cliExe = Join-Path $resolvedDir "llama-cli.exe"
 $effectiveApiKey = if (-not [string]::IsNullOrWhiteSpace($ApiKey)) { $ApiKey } else { $env:LLAMA_API_KEY }
 $hasApiKey = -not [string]::IsNullOrWhiteSpace($effectiveApiKey)
 $isLoopback = $isLocalhostName -or ($isValidCanonicalIp -and [System.Net.IPAddress]::IsLoopback($parsedIp))
-if ((-not $isLoopback) -and (-not $hasApiKey)) {
-    Write-Host "==================================================================" -ForegroundColor Red
-    Write-Host "[SECURITY WARNING] Binding to '$HostAddr' without an API key!" -ForegroundColor Red
-    Write-Host "Anyone on your local network can access your API and GPU without" -ForegroundColor Yellow
-    Write-Host "authentication. Use -HostAddr 127.0.0.1 or set -ApiKey / LLAMA_API_KEY." -ForegroundColor Yellow
-    Write-Host "==================================================================" -ForegroundColor Red
-    Write-Host ""
+if (-not $isLoopback) {
+    if (-not $hasApiKey -or $effectiveApiKey -match '(^|,)\s*(local-no-key-needed|my-secret-token)?\s*(,|$)') {
+        Write-Host "[Security Error] Non-loopback binding requires a private API key. Set LLAMA_API_KEY or use -HostAddr 127.0.0.1." -ForegroundColor Red
+        exit 1
+    }
+    Write-Warning "This launcher uses HTTP. Use a trusted encrypted tunnel or a TLS proxy to protect prompts and keys."
 }
 
 # 5. Check if the target TCP port is already occupied

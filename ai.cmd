@@ -64,9 +64,13 @@ if "!CHECK_ONLY!"=="1" goto :check_ok
 "!PS_EXE!" -NoProfile -Command "$p = [int]$env:PORT; $busy = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object { $_.Port -eq $p }; if ($busy) { exit 1 } else { exit 0 }"
 if errorlevel 1 goto :port_in_use
 
+:: Do not pass the server's key to the background health poller or browser.
+setlocal
+set "LLAMA_API_KEY="
 :: Poll /health in the background (System32 PowerShell, proxy bypass, no redirects, verify JSON status=ok, up to 30 min wait)
 start "" "!PS_EXE!" -NoProfile -WindowStyle Hidden -Command "$u = $env:URL; $h = $u + '/health'; for ($i = 0; $i -lt 1800; $i++) { Start-Sleep -Seconds 1; if ($i -ge 5 -and -not (Get-Process -Name 'llama-server' -ErrorAction SilentlyContinue)) { break }; try { $req = [System.Net.HttpWebRequest]::Create($h); $req.Proxy = $null; $req.AllowAutoRedirect = $false; $req.Timeout = 2000; $res = $req.GetResponse(); $code = [int]$res.StatusCode; $sr = New-Object System.IO.StreamReader($res.GetResponseStream()); $body = $sr.ReadToEnd(); $sr.Close(); $res.Close(); if ($code -eq 200 -and $body -match '\x22status\x22\s*:\s*\x22ok\x22') { Start-Process $u; break } } catch {} }"
 
+endlocal
 :: Run llama-server in the foreground so logs remain visible and Ctrl + C stops it cleanly
 "!SERVER_EXE!" -hf "!MODEL!" -ngl 99 --host "!HOST!" --port "!PORT!"
 set "EXIT_CODE=!ERRORLEVEL!"

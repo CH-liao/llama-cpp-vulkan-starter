@@ -51,8 +51,8 @@ llama-cpp-vulkan-starter/
 ### 1. Download `llama.cpp` (Windows Vulkan Prebuilt)
 
 1. Go to the official [ggml-org/llama.cpp Releases](https://github.com/ggml-org/llama.cpp/releases) page (always verify the publisher is `ggml-org`).
-2. Download the latest archive matching **`llama-bXXXX-bin-win-vulkan-x64.zip`**.
-3. Extract the contents directly into `C:\llama.cpp` (confirm `llama-cli.exe` and `llama-server.exe` sit directly inside `C:\llama.cpp`).
+2. Select a trusted release and download its **`llama-bXXXX-bin-win-vulkan-x64.zip`** archive. Compare the output of `Get-FileHash -Algorithm SHA256 -LiteralPath .\llama-bXXXX-bin-win-vulkan-x64.zip` (use the actual filename) with the SHA-256 published for that exact asset. Stop if you cannot verify the digest.
+3. Extract the verified contents directly into `C:\llama.cpp` (confirm `llama-cli.exe` and `llama-server.exe` sit directly inside `C:\llama.cpp`).
 
 ### 2. Launch the Local AI & Auto-Open the Web UI (`.\ai`)
 
@@ -86,18 +86,28 @@ On a fresh Windows installation, PowerShell blocks `.ps1` scripts by default (`E
 powershell -ExecutionPolicy Bypass -File .\start_server.ps1 -OpenBrowser
 ```
 
-Or customize model, port, GPU layers, and authentication:
+Or customize model, port, GPU layers, and authentication. In PowerShell, prompt for a key so it stays out of the command line and history. The example temporarily sets `LLAMA_API_KEY` and restores its previous value on exit.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\start_server.ps1 -Model "bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M" -Port 8081 -ApiKey "my-secret-token"
+$previousKey = $env:LLAMA_API_KEY
+$secret = Read-Host 'Server API key' -AsSecureString
+try {
+    if (!$secret.Length) { throw 'API key required' }
+    $env:LLAMA_API_KEY = [System.Net.NetworkCredential]::new('', $secret).Password
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\start_server.ps1 -Model "bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M" -Port 8081
+} finally {
+    $env:LLAMA_API_KEY = $previousKey
+    $secret.Dispose()
+    Remove-Variable previousKey, secret
+}
 ```
 
 ### 3. Call the Local API from Python
 
-Open a second terminal window, install dependencies (Python 3.9+ required), and run the streaming client:
+Open a second terminal window and use a dedicated Python 3.10+ environment for the hash-checked installation below. On Python 3.9, `pip install -r requirements.txt` remains available for compatibility, but cannot install AnyIO 4.14.2 or later with the relevant security fixes.
 
 ```powershell
-pip install -r requirements.txt
+python -m pip install -r requirements.lock
 python .\test_local_llm.py "Explain time complexity in one sentence."
 ```
 
@@ -119,10 +129,10 @@ powershell -ExecutionPolicy Bypass -File .\monitor_gpu.ps1 -Samples 5 -IntervalS
 
 * **Loopback-Only by Default**: Both `ai.cmd` and `start_server.ps1` bind strictly to `127.0.0.1` so the inference server is unreachable from other devices on your Wi-Fi or LAN.
 * **Batch, Script & Binary-Hijack Hardening**: `ai.cmd` ignores positional `%1`/`%*` CLI arguments (preventing `cmd.exe` quote-escape injection), prefers `C:\Windows\System32\...` for PowerShell and `C:\llama.cpp` over untrusted current working directories (preventing CWD binary planting and `$env:SystemRoot` pollution), blocks UNC/SMB network paths before filesystem access (preventing outbound NTLMv2 hash leaks), and verifies JSON `{"status":"ok"}` with redirects disabled on `/health` probes.
-* **Canonical Host & Secret Isolation**: `start_server.ps1` rejects non-canonical/integer/scoped IPs (`0`, `2130706433`, `127.1`, `fe80::1%1`), `..` path traversal, and leading-dash arguments; resolves System32 via Win32 `SpecialFolder` APIs; passes URLs and `LLAMA_API_KEY` through environment variables rather than interpolated script strings or process command lines; and binds background pollers to the parent PID.
-* **Fail-Closed Client & Terminal Safety**: `test_local_llm.py` strips ANSI/VT100 terminal escape sequences (mitigating OSC 52 clipboard/terminal injection), rejects URLs with embedded credentials, disables HTTP redirects (`follow_redirects=False`), and refuses to transmit non-default API keys over unencrypted non-loopback `http://` unless `LOCAL_LLM_ALLOW_INSECURE_HTTP=1` is explicitly set.
-* **LAN Exposure Protection**: If you intentionally bind `start_server.ps1` to `0.0.0.0` or a LAN IP, always pass `-ApiKey "<strong-random-token>"` (or set `LLAMA_API_KEY`) so other devices on the network cannot consume your GPU without authentication.
-* **Supply Chain Hygiene**: Only download prebuilt `llama.cpp` binaries from the official `ggml-org/llama.cpp` GitHub Releases page and trusted GGUF repositories on Hugging Face.
+* **Canonical Host & Secret Isolation**: `start_server.ps1` rejects non-canonical IPv4 and scoped IPs (`0`, `2130706433`, `127.1`, `fe80::1%1`), `..` path traversal, and leading-dash model names. It resolves System32 via Win32 `SpecialFolder` APIs and passes the server key to `llama-server` through `LLAMA_API_KEY`. Its browser poller tracks the parent PID. Both launchers remove `LLAMA_API_KEY` from their background health checks.
+* **Fail-Closed Client & Terminal Safety**: `test_local_llm.py` filters terminal escape sequences, rejects URLs with embedded credentials, and disables HTTP redirects. Remote HTTP is blocked even without a custom key. Explicitly setting `LOCAL_LLM_ALLOW_INSECURE_HTTP=1` exposes prompts and any key to anyone able to read that traffic.
+* **LAN Exposure Protection**: Non-loopback addresses require a private key via `LLAMA_API_KEY` or `-ApiKey`. Never type a key directly in a command. Set the client's `LOCAL_LLM_API_KEY` to match. The launcher uses HTTP. For remote access, keep the server on loopback behind an authenticated HTTPS proxy or use an encrypted tunnel.
+* **Supply Chain Hygiene**: Use verified releases from `ggml-org/llama.cpp` and trusted Hugging Face GGUF repositories. Automatic model downloads use a model name and quantization, so the downloaded file can change. Verify the cached GGUF against the trusted publisher's digest before sensitive use.
 
 ---
 

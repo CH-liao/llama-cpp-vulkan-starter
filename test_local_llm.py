@@ -52,7 +52,7 @@ def is_loopback_url(url: str) -> bool:
 
 
 def validate_base_url(url: str, api_key: str) -> None:
-    """Validate URL scheme/host, reject embedded credentials, and enforce fail-closed HTTP key protection."""
+    """Reject embedded credentials and protect both prompts and keys in transit."""
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
         print(
@@ -69,16 +69,16 @@ def validate_base_url(url: str, api_key: str) -> None:
         )
         sys.exit(1)
 
-    if parsed.scheme == "http" and not is_loopback_url(url) and api_key != "local-no-key-needed":
+    if parsed.scheme == "http" and not is_loopback_url(url):
         if os.environ.get("LOCAL_LLM_ALLOW_INSECURE_HTTP") != "1":
             print(
-                "[Security Error] Refusing to send an API key over unencrypted HTTP to a non-loopback host.\n"
+                "[Security Error] Refusing to send prompts or API keys over unencrypted HTTP to a non-loopback host.\n"
                 "Use https:// instead, or explicitly set LOCAL_LLM_ALLOW_INSECURE_HTTP=1 to override.",
                 file=sys.stderr,
             )
             sys.exit(1)
         print(
-            "[Security Warning] Sending an API key over unencrypted HTTP (override enabled).",
+            "[Security Warning] Prompts and any API key will be sent over unencrypted HTTP (override enabled).",
             file=sys.stderr,
         )
 
