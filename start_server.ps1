@@ -136,6 +136,21 @@ $effectiveApiKey = if (-not [string]::IsNullOrWhiteSpace($ApiKey)) { $ApiKey } e
 $hasApiKey = -not [string]::IsNullOrWhiteSpace($effectiveApiKey)
 $isLoopback = $isLocalhostName -or ($isValidCanonicalIp -and [System.Net.IPAddress]::IsLoopback($parsedIp))
 if (-not $isLoopback) {
+    if (-not $hasApiKey -and -not $CheckOnly -and $Host.Name -eq 'ConsoleHost' -and
+        -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+        $secret = $null
+        try {
+            $secret = Read-Host "Private API key for $HostAddr (hidden, Enter to cancel)" -AsSecureString -ErrorAction Stop
+            if (-not $secret -or -not $secret.Length) { exit 1 }
+            $effectiveApiKey = [System.Net.NetworkCredential]::new('', $secret).Password
+            $hasApiKey = -not [string]::IsNullOrWhiteSpace($effectiveApiKey)
+        } catch {
+            Write-Host "[Security Error] Hidden input unavailable. Set LLAMA_API_KEY before launching." -ForegroundColor Red
+            exit 1
+        } finally {
+            if ($null -ne $secret) { $secret.Dispose() }
+        }
+    }
     if (-not $hasApiKey -or $effectiveApiKey -match '(^|,)\s*(local-no-key-needed|my-secret-token)?\s*(,|$)') {
         Write-Host "[Security Error] Non-loopback binding requires a private API key. Set LLAMA_API_KEY or use -HostAddr 127.0.0.1." -ForegroundColor Red
         exit 1
